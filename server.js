@@ -125,6 +125,27 @@ async function tokenList(address){
 }
 const _flowCache = new Map();
 
+async function _assetTransfers(address, direction, fromBlock, toBlock) {
+  const p = {
+    fromBlock: "0x" + fromBlock.toString(16),
+    toBlock: "0x" + toBlock.toString(16),
+    category: ["erc20"],
+    contractAddresses: [USDC],
+    maxCount: "0x3e8",
+    order: "desc",
+  };
+  if (direction === "in") p.toAddress = address;
+  else p.fromAddress = address;
+  const r = await fetch(RPC_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "alchemy_getAssetTransfers", params: [p] }),
+  });
+  const j = await r.json();
+  if (j.error) throw new Error("alchemy: " + j.error.message);
+  return (j.result && j.result.transfers) || [];
+}
+
 async function _flow24h_uncached(address) {
   const latest = await provider.getBlockNumber();
   const from = Math.max(1, latest - Number(BLOCKS_24H));
