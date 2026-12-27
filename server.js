@@ -123,6 +123,8 @@ async function tokenList(address){
   for(const k of m.values())out.push({symbol:k.symbol,decimals:k.decimals,balance:toUnits(k.balance<0n?0n:k.balance,k.decimals),in_lifetime:toUnits(k.in,k.decimals),out_lifetime:toUnits(k.out,k.decimals)});
   return out;
 }
+const _flowCache = new Map();
+
 async function _flow24h_uncached(address) {
   const latest = await provider.getBlockNumber();
   const from = Math.max(1, latest - Number(BLOCKS_24H));
