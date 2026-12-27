@@ -42,9 +42,7 @@ const RPC_URL = process.env.BASE_RPC_URL || "https://mainnet.base.org";
 const LOGS_RPC_URL = process.env.LOGS_RPC_URL || "https://base-rpc.publicnode.com";
 // Etherscan V2 (Base = chainid 8453). The old V1 endpoint
 // api.basescan.org/api is now deprecated (returns status:0 "NOTOK").
-const EXPLORER_API = process.env.EXPLORER_API || "https://api.etherscan.io/v2/api";
 const CHAIN_ID = 8453; // Base
-const EXPLORER_API_KEY = process.env.EXPLORER_API_KEY || process.env.BASESCAN_API_KEY || "";
 const LOCAL_API_KEY = process.env.LOCAL_API_KEY || "";
 const PORT = parseInt(process.env.PORT || "8080", 10);
 
@@ -86,97 +84,45 @@ async function usdcBalanceOf(address) {
   return toUnits(BigInt(v), USDC_DEC);
 }
 
-async function explorerGet(params) {
-  const qs = new URLSearchParams({ chainid: String(CHAIN_ID), apikey: EXPLORER_API_KEY, ...params });
-  const r = await fetch(`${EXPLORER_API}?${qs.toString()}`, { signal: AbortSignal.timeout(8000) });
-  const j = await r.json();
-  if (String(j.status) === "0") {
-    throw new Error(`explorer: ${j.message} ${j.result}`);
+
+async function _transfers(address,{direction,contract,fromBlock=0,maxCount="0x3e8"}={}){
+  const p={fromBlock:"0x"+fromBlock.toString(16),toBlock:"latest",category:["erc20"],maxCount,withMetadata:true,excludeZeroValue:false,order:"desc"};
+  if(contract)p.contractAddresses=[contract];
+  if(direction==="in")p.toAddress=address; else if(direction==="out")p.fromAddress=address; else p.toAddress=address;
+  const r=await fetch(RPC_URL,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({jsonrpc:"2.0",id:1,method:"alchemy_getAssetTransfers",params:[p]})});
+  const j=await r.json();
+  if(j.error)throw new Error("alchemy: "+j.error.message);
+  return (j.result&&j.result.transfers)||[];
+}
+async function _allTransfers(address,opts={}){
+  const [i,o]=await Promise.all([_transfers(address,{...opts,direction:"in"}),_transfers(address,{...opts,direction:"out"})]);
+  const seen=new Set(),all=[];
+  for(const t of [...i,...o]){const k=t.uniqueId||t.hash+":"+t.blockNum;if(seen.has(k))continue;seen.add(k);all.push(t);}
+  all.sort((a,b)=>parseInt(b.blockNum,16)-parseInt(a.blockNum,16));
+  return all;
+}
+async function last5(address){
+  const a=address.toLowerCase();
+  const all=await _allTransfers(a,{maxCount:"0x32"});
+  return all.slice(0,5).map(t=>({hash:t.hash,from:t.from,to:t.to,value:t.value,asset:t.asset||"USDC",block:parseInt(t.blockNum,16),direction:(t.to||"").toLowerCase()===a?"in":"out"}));
+}
+async function tokenList(address){
+  const a=address.toLowerCase();
+  const all=await _allTransfers(a,{maxCount:"0x3e8"});
+  const m=new Map();
+  for(const t of all){
+    const addr=((t.rawContract&&t.rawContract.address)||"").toLowerCase();
+    if(!addr)continue;
+    const dec=Number(t.rawContract&&t.rawContract.decimal?parseInt(t.rawContract.decimal,16):18);
+    if(!m.has(addr))m.set(addr,{symbol:t.asset||"",decimals:dec,balance:0n,in:0n,out:0n});
+    const k=m.get(addr),raw=BigInt((t.rawContract&&t.rawContract.value)||"0x0");
+    if((t.to||"").toLowerCase()===a){k.balance+=raw;k.in+=raw;}
+    if((t.from||"").toLowerCase()===a){k.balance-=raw;k.out+=raw;}
   }
-  return j;
+  const out=[];
+  for(const k of m.values())out.push({symbol:k.symbol,decimals:k.decimals,balance:toUnits(k.balance<0n?0n:k.balance,k.decimals),in_lifetime:toUnits(k.in,k.decimals),out_lifetime:toUnits(k.out,k.decimals)});
+  return out;
 }
-
-async function tokenList(address) {
-  if (!EXPLORER_API_KEY) return [];
-  const a = address.toLowerCase();
-  const j = await explorerGet({
-    module: "account", action: "tokentx",
-    address: a, startblock: 1, endblock: 99999999,
-    page: 1, offset: 500, sort: "asc",
-  });
-  const map = new Map();
-  for (const it of j.result || []) {
-    const dec = BigInt(it.tokenDecimal || 0);
-    const addr = it.contractAddress?.toLowerCase();
-    if (!addr) continue;
-    if (!map.has(addr)) {
-      map.set(addr, { addr, symbol: it.tokenSymbol || "", name: it.tokenName || "",
-        decimals: Number(it.tokenDecimal || 0), balance: 0n, in_lifetime: 0n, out_lifetime: 0n });
-    }
-    const t = map.get(addr);
-    const v = BigInt(it.value || "0");
-    if (it.from === ZERO_ADDR.toLowerCase()) t.in_lifetime += v;
-    else if (it.to === ZERO_ADDR.toLowerCase()) t.out_lifetime += v;
-    else {
-      if (it.from === a) t.out_lifetime += v;
-      if (it.to === a) t.in_lifetime += v;
-    }
-    // net for held-token balance:
-    if (it.to === a) t.balance += v;
-    if (it.from === a) t.balance -= v;
-  }
-  const dec0 = (t) => toUnits(t.balance < 0n ? 0n : t.balance, t.decimals);
-  const inT = (t) => toUnits(t.in_lifetime < 0n ? 0n : t.in_lifetime, t.decimals);
-  const outT = (t) => toUnits(t.out_lifetime < 0n ? 0n : t.out_lifetime, t.decimals);
-  return [...map.values()].map((t) => ({
-    symbol: t.symbol, name: t.name, decimals: t.decimals,
-    balance: dec0(t), in_lifetime: inT(t), out_lifetime: outT(t),
-  }));
-}
-
-async function last5(address) {
-  if (!EXPLORER_API_KEY) return [];
-  const j = await explorerGet({
-    module: "account", action: "txlist",
-    address: address.toLowerCase(), startblock: 1, endblock: 99999999,
-    page: 1, offset: 5, sort: "desc",
-  });
-  return (j.result || []).map((r) => r.hash);
-}
-
-async function withRetry(fn, times = 3, delayMs = 2000) {
-  let lastErr;
-  for (let i = 0; i < times; i++) {
-    try { return await fn(); }
-    catch (e) { lastErr = e; if (i < times - 1) await new Promise(r => setTimeout(r, delayMs)); }
-  }
-  throw lastErr;
-}
-
-const _flowCache = new Map(); // address -> {t, val}
-const FLOW_TTL_MS = 60_000;
-
-async function _assetTransfers(address, direction, fromBlock) {
-  const params = {
-    fromBlock: "0x" + fromBlock.toString(16),
-    toBlock: "latest",
-    contractAddresses: [USDC],
-    category: ["erc20"],
-    maxCount: "0x3e8",
-  };
-  if (direction === "in") params.toAddress = address;
-  else params.fromAddress = address;
-  const body = { jsonrpc: "2.0", id: 1, method: "alchemy_getAssetTransfers", params: [params] };
-  const r = await fetch(RPC_URL, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  const j = await r.json();
-  if (j.error) throw new Error("alchemy: " + j.error.message);
-  return (j.result && j.result.transfers) || [];
-}
-
 async function _flow24h_uncached(address) {
   const latest = await provider.getBlockNumber();
   const from = Math.max(1, latest - Number(BLOCKS_24H));
