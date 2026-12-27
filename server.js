@@ -305,13 +305,13 @@ async function verifyAndSettle(req, url) {
 }
 
 async function handle(req, res, url) {
-  if (url.pathname === "/paid") {
+  const path = url.pathname;
+  if (path === "/paid" || path === "/") {
     if (!hasPayment(req)) return x402Challenge(res);
     const v = await verifyAndSettle(req, url);
     if (!v.ok) return x402Challenge(res);
     res.setHeader("X-PAYMENT-RESPONSE", Buffer.from(JSON.stringify(v.response)).toString("base64"));
   }
-  const path = url.pathname;
   if (path === "/healthz") {
     res.writeHead(200, { "content-type": "application/json" });
     return res.end(JSON.stringify({ ok: true }));
@@ -338,7 +338,6 @@ async function handle(req, res, url) {
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify({ address: addr, usdc_balance, tokens, last_5_txs, flow_24h }));
   } catch (e) {
-    console.error("STACK:", e && e.stack);
     res.writeHead(502, { "content-type": "application/json" });
     res.end(JSON.stringify({ error: String(e && e.message || e) }));
   }
