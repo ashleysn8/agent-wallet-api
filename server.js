@@ -238,8 +238,67 @@ function x402Challenge(res) {
 
 function hasPayment(req) { return Boolean(req.headers["x-payment"]); }
 
+// ---- x402 verification + settlement via facilitator ----
+const FACILITATOR = process.env.X402_FACILITATOR || "https://facilitator.fluxapay.xyz";
+const X402_RESOURCE = "https://site--agent-wallet-api--75zyv7dd6yjb.code.run/paid";
+
+async function facilitator(path, payload) {
+  const r = await fetch(FACILITATOR + path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const text = await r.text();
+  let j = null;
+  try { j = JSON.parse(text); } catch (e) {}
+  return { ok: r.ok, status: r.status, json: j, text };
+}
+
+// Decode the X-PAYMENT header (base64 JSON) into the x402 payment object.
+function decodePayment(req) {
+  try {
+    const raw = Buffer.from(req.headers["x-payment"], "base64").toString("utf8");
+    return JSON.parse(raw);
+  } catch (e) { return null; }
+}
+
+// Returns {ok:true, response} after verify+settle, or {ok:false} to 402.
+async function verifyAndSettle(req, url) {
+  const payment = decodePayment(req);
+  if (!payment) return { ok: false };
+  const verify = await facilitator("/verify", {
+    x402Version: 1,
+    payment,
+    paymentRequirements: {
+      scheme: "exact",
+      network: "base",
+      maxAmountRequired: String(Math.round(parseFloat(X402_PRICE_USDC) * 1e6)),
+      resource: X402_RESOURCE,
+      description: "Base wallet portfolio query",
+      mimeType: "application/json",
+      payTo: PAY_TO,
+      maxTimeoutSeconds: 60,
+      asset: USDC,
+      extra: { name: "USD Coin", version: "2" },
+    },
+  });
+  if (!verify.ok || !verify.json || verify.json.isValid !== true) return { ok: false };
+  const settle = await facilitator("/settle", {
+    x402Version: 1,
+    payment,
+    paymentRequirements: verify.json.paymentRequirements || undefined,
+  });
+  if (!settle.ok || !settle.json || settle.json.success !== true) return { ok: false };
+  return { ok: true, response: settle.json };
+}
+
 async function handle(req, res, url) {
-  if (url.pathname === "/paid" && !hasPayment(req)) { return x402Challenge(res); }
+  if (url.pathname === "/paid") {
+    if (!hasPayment(req)) return x402Challenge(res);
+    const v = await verifyAndSettle(req, url);
+    if (!v.ok) return x402Challenge(res);
+    res.setHeader("X-PAYMENT-RESPONSE", Buffer.from(JSON.stringify(v.response)).toString("base64"));
+  }
   const path = url.pathname;
   if (path === "/healthz") {
     res.writeHead(200, { "content-type": "application/json" });
