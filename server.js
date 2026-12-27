@@ -167,7 +167,7 @@ async function _assetTransfers(address, direction, fromBlock) {
   if (direction === "in") params.toAddress = address;
   else params.fromAddress = address;
   const body = { jsonrpc: "2.0", id: 1, method: "alchemy_getAssetTransfers", params: [params] };
-  const r = await fetch(LOGS_RPC_URL, {
+  const r = await fetch(RPC_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
