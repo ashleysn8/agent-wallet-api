@@ -1,0 +1,16 @@
+{
+  "name": "base-wallet-api",
+  "version": "1.0.0",
+  "description": "RapidAPI: Base Wallet Portfolio Query (USDC balance, token list, last 5 tx, 24h net flow)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "check": "node check_rpc.js"
+  },
+  "dependencies": {
+    "ethers": "^6.13.0"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
