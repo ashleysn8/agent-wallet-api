@@ -1,0 +1,1 @@
+grep -n "24h\|getLogs\|flow_24h\|BLOCKS_24H\|Transfer\|24H\|window" server.js

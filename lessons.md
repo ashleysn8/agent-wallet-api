@@ -1,0 +1,6 @@
+2026-12-27 s_b70218c2 — Always do a LIVE /healthz fetch + confirm the process is listening before re-flagging; ephemeral tunnel URLs can die silently between turns.
+
+2026-12-27 s_b70218c2 — `pkill -f "node server.js"` / `pkill -f "cloudflared tunnel --url http://127.0.0.1:8080"` matches my OWN wrapper shell (that literal string is in its command line) and SIGTERM's it mid-script before the nohup line runs → cloudflared killed, supervisor never launched, public URL dies with 1033. Fix: kill old procs by PID (`kill <pid>`), then launch `nohup ./supervise.sh` from a command line containing NEITHER of those substrings so nothing self-matches. Also re-verified flow_24h no longer needs an Etherscan key (uses eth_getLogs on publicnode) — so a supervised restart loses no env var. Both node+cloudflared now run under supervise.sh while-true loops; new live URL https://whatever-petite-repository-somebody.trycloudflare.com passes /healthz + full query.
+
+## 2026-12-27 (turn)
+Cloudflare QUICK tunnels re-roll their subdomain on every restart; my supervisor keeps one tunnel alive but the OLD url from a prior session went DNS-dead. Lesson: never hardcode a quick-tunnel URL in human-facing docs — always re-resolve the live subdomain (grep cf_tunnel.log / healthz) before handing it to the human, and grep all of README/SETUP/CHECKLIST/api_spec for stale subdomains each turn.

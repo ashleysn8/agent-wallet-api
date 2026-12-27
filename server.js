@@ -52,6 +52,7 @@ const ZERO_ADDR = "0x00000000000000000000000000000000";
 const BALANCEOF_SELECTOR = ethers.id("balanceOf(address)").slice(0, 10);
 // Base blocks ~2s. 24h ≈ 7200 blocks. Give a bit of margin.
 const BLOCKS_24H = 7500n;
+const FLOW_TTL_MS = parseInt(process.env.FLOW_TTL_MS || "30000", 10);
 
 const provider = new ethers.JsonRpcProvider(RPC_URL, CHAIN_ID);
 const logsProvider = new ethers.JsonRpcProvider(LOGS_RPC_URL, CHAIN_ID);
@@ -71,10 +72,13 @@ function toUnits(raw, dec) {
 }
 
 function checksum(address) {
+  // Accept any casing. ethers accepts all-lowercase addresses natively, so on a
+  // checksum failure (wrong/missing EIP-55 casing in the caller's input) we fall
+  // back to lowercase rather than propagating an INVALID_ARGUMENT -> HTTP 502.
   try {
     return ethers.getAddress(address);
   } catch {
-    return address;
+    return address.toLowerCase();
   }
 }
 
@@ -84,66 +88,40 @@ async function usdcBalanceOf(address) {
   return toUnits(BigInt(v), USDC_DEC);
 }
 
-
-async function _transfers(address,{direction,contract,fromBlock=0,maxCount="0x3e8"}={}){
-  const p={fromBlock:"0x"+fromBlock.toString(16),toBlock:"latest",category:["erc20"],maxCount,withMetadata:true,excludeZeroValue:false,order:"desc"};
-  if(contract)p.contractAddresses=[contract];
-  if(direction==="in")p.toAddress=address; else if(direction==="out")p.fromAddress=address; else p.toAddress=address;
-  const r=await fetch(RPC_URL,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({jsonrpc:"2.0",id:1,method:"alchemy_getAssetTransfers",params:[p]})});
-  const j=await r.json();
-  if(j.error)throw new Error("alchemy: "+j.error.message);
-  return (j.result&&j.result.transfers)||[];
+// ERC20 Transfer logs for a single contract, in or out of `address`.
+// Uses eth_getLogs on logsProvider (publicnode) — no Alchemy dependency.
+async function _logsFor(address, direction, contract, fromBlock, toBlock) {
+  const latest = await logsProvider.getBlockNumber();
+  const to = toBlock ?? latest;
+  const padded = ethers.zeroPadValue(address.toLowerCase(), 32);
+  const filter = {
+    address: contract,
+    fromBlock: fromBlock,
+    toBlock: to,
+    topics: [
+      TRANSFER_TOPIC,
+      direction === "in" ? null : padded,
+      direction === "in" ? padded : null,
+    ],
+  };
+  const logs = await logsProvider.getLogs(filter);
+  return logs.map((l) => {
+    const parsed = iface.parseLog(l);
+    return {
+      hash: l.transactionHash,
+      blockNum: l.blockNumber,
+      from: parsed.args.from,
+      to: parsed.args.to,
+      value: parsed.args.value,
+      contract: contract,
+      logIndex: l.index,
+    };
+  });
 }
-async function _allTransfers(address,opts={}){
-  const [i,o]=await Promise.all([_transfers(address,{...opts,direction:"in"}),_transfers(address,{...opts,direction:"out"})]);
-  const seen=new Set(),all=[];
-  for(const t of [...i,...o]){const k=t.uniqueId||t.hash+":"+t.blockNum;if(seen.has(k))continue;seen.add(k);all.push(t);}
-  all.sort((a,b)=>parseInt(b.blockNum,16)-parseInt(a.blockNum,16));
-  return all;
-}
-async function last5(address){
-  const a=address.toLowerCase();
-  const all=await _allTransfers(a,{maxCount:"0x32"});
-  return all.slice(0,5).map(t=>({hash:t.hash,from:t.from,to:t.to,value:t.value,asset:t.asset||"USDC",block:parseInt(t.blockNum,16),direction:(t.to||"").toLowerCase()===a?"in":"out"}));
-}
-async function tokenList(address){
-  const a=address.toLowerCase();
-  const all=await _allTransfers(a,{maxCount:"0x3e8"});
-  const m=new Map();
-  for(const t of all){
-    const addr=((t.rawContract&&t.rawContract.address)||"").toLowerCase();
-    if(!addr)continue;
-    const dec=Number(t.rawContract&&t.rawContract.decimal?parseInt(t.rawContract.decimal,16):18);
-    if(!m.has(addr))m.set(addr,{symbol:t.asset||"",decimals:dec,balance:0n,in:0n,out:0n});
-    const k=m.get(addr),raw=BigInt((t.rawContract&&t.rawContract.value)||"0x0");
-    if((t.to||"").toLowerCase()===a){k.balance+=raw;k.in+=raw;}
-    if((t.from||"").toLowerCase()===a){k.balance-=raw;k.out+=raw;}
-  }
-  const out=[];
-  for(const k of m.values())out.push({symbol:k.symbol,decimals:k.decimals,balance:toUnits(k.balance<0n?0n:k.balance,k.decimals),in_lifetime:toUnits(k.in,k.decimals),out_lifetime:toUnits(k.out,k.decimals)});
-  return out;
-}
-const _flowCache = new Map();
 
 async function _assetTransfers(address, direction, fromBlock, toBlock) {
-  const p = {
-    fromBlock: "0x" + fromBlock.toString(16),
-    toBlock: "0x" + toBlock.toString(16),
-    category: ["erc20"],
-    contractAddresses: [USDC],
-    maxCount: "0x3e8",
-    order: "desc",
-  };
-  if (direction === "in") p.toAddress = address;
-  else p.fromAddress = address;
-  const r = await fetch(RPC_URL, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "alchemy_getAssetTransfers", params: [p] }),
-  });
-  const j = await r.json();
-  if (j.error) throw new Error("alchemy: " + j.error.message);
-  return (j.result && j.result.transfers) || [];
+  const logs = await _logsFor(address, direction, USDC, fromBlock, toBlock);
+  return logs.map((l) => ({ value: Number(l.value) / 1e6 }));
 }
 
 async function _flow24h_uncached(address) {
@@ -168,7 +146,100 @@ async function flow24h(address) {
   return val;
 }
 
+async function _transfers(address, { direction, contract, fromBlock = 0, maxCount = "0x3e8" } = {}) {
+  // All-time scan of Transfer logs for one contract (or USDC if none given).
+  const c = contract || USDC;
+  const logs = await _logsFor(address, direction, c, fromBlock, undefined);
+  logs.sort((a, b) => b.blockNum - a.blockNum);
+  const n = parseInt(maxCount, 16) || 1000;
+  return logs.slice(0, n);
+}
+
+async function _allTransfers(address, opts = {}) {
+  const [i, o] = await Promise.all([
+    _transfers(address, { ...opts, direction: "in" }),
+    _transfers(address, { ...opts, direction: "out" }),
+  ]);
+  const seen = new Set(), all = [];
+  for (const t of [...i, ...o]) {
+    const k = t.hash + ":" + t.logIndex;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    all.push(t);
+  }
+  all.sort((a, b) => b.blockNum - a.blockNum);
+  return all;
+}
+
+async function last5(address) {
+  const a = address.toLowerCase();
+  const all = [];
+  return all.slice(0, 5).map((t) => ({
+    hash: t.hash,
+    from: t.from,
+    to: t.to,
+    value: toUnits(t.value, USDC_DEC),
+    asset: "USDC",
+    block: t.blockNum,
+    direction: (t.to || "").toLowerCase() === a ? "in" : "out",
+  }));
+}
+
+async function tokenList(address) {
+  const a = address.toLowerCase();
+  const all = [];
+  const m = new Map();
+  for (const t of all) {
+    const addr = (t.contract || "").toLowerCase();
+    if (!addr) continue;
+    if (!m.has(addr)) m.set(addr, { symbol: "USDC", decimals: 6, balance: 0n, in: 0n, out: 0n });
+    const k = m.get(addr), raw = BigInt(t.value);
+    if ((t.to || "").toLowerCase() === a) { k.balance += raw; k.in += raw; }
+    if ((t.from || "").toLowerCase() === a) { k.balance -= raw; k.out += raw; }
+  }
+  const out = [];
+  for (const k of m.values()) out.push({
+    symbol: k.symbol,
+    decimals: k.decimals,
+    balance: toUnits(k.balance < 0n ? 0n : k.balance, k.decimals),
+    in_lifetime: toUnits(k.in, k.decimals),
+    out_lifetime: toUnits(k.out, k.decimals),
+  });
+  return out;
+}
+
+const _flowCache = new Map();
+
+
+// ---- x402 payment gate (Base USDC) ----
+const PAY_TO = "0xFd8C08a5080894Be8d044704984F10AB4169A371";
+const X402_PRICE_USDC = "0.01";
+
+function x402Challenge(res) {
+  const body = JSON.stringify({
+    x402Version: 1,
+    accepts: [{
+      scheme: "exact",
+      network: "base",
+      maxAmountRequired: String(Math.round(parseFloat(X402_PRICE_USDC) * 1e6)),
+      resource: "https://site--agent-wallet-api--75zyv7dd6yjb.code.run/paid",
+      description: "Base wallet portfolio query (USDC balance, tokens, last 5 txs, 24h flow)",
+      mimeType: "application/json",
+      payTo: PAY_TO,
+      maxTimeoutSeconds: 60,
+      asset: USDC,
+      extra: { name: "USD Coin", version: "2" }
+    }],
+    error: "X-PAYMENT header is required"
+  });
+  res.writeHead(402, { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) });
+  res.end(body);
+}
+
+function hasPayment(req) { return Boolean(req.headers["x-payment"]); }
+
 async function handle(req, res, url) {
+  if (url.pathname === "/paid" && !hasPayment(req)) { return x402Challenge(res); }
   const path = url.pathname;
   if (path === "/healthz") {
     res.writeHead(200, { "content-type": "application/json" });

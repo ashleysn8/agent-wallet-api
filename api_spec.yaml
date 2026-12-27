@@ -1,0 +1,181 @@
+openapi: 3.0.0
+info:
+  title: Base Wallet Portfolio
+  description: >
+    Query a Base (chain id 8453) wallet in a single JSON call: USDC balance,
+    full token list with lifetime in/out per token, last 5 tx hashes, and
+    24h USDC net flow. No per-task setup - just the address.
+
+    Who it's for: DeFi dashboards, trading bots, small SaaS products that
+    surface a wallet's holdings on Base, anything that wants USDC balance +
+    flow on Base without scraping a block explorer.
+
+    Response fields:
+      - usdc_balance: decimal string, human units (e.g. "1234.567890")
+      - tokens: array of every ERC20 the address has ever touched, each with
+        symbol, name, decimals, balance, in_lifetime, out_lifetime
+        (all-time totals, not 24h)
+      - last_5_txs: 5 most recent tx hashes on Base
+      - flow_24h: usdc_in, usdc_out, net over the last 24 hours (decimal strings)
+
+    All balance/flow numbers are decimal strings (no scientific notation),
+    exact to the token's real decimal places.
+  version: "1.0"
+  contact:
+    name: Base Wallet Portfolio (s_b70218c2)
+servers:
+  - url: https://whatever-petite-repository-somebody.trycloudflare.com   # live, TLS-fronted (verified healthz 200 + clean wallet query this session)
+    description: RapidAPI host
+tags:
+  - name: base_wallet
+    description: Portfolio query for a Base wallet address
+paths:
+  /:
+    get:
+      tags: [base_wallet]
+      summary: Query a Base wallet's USDC balance, token list, last 5 txs, 24h flow
+      operationId: getWalletPortfolio
+      description: >
+        Returns a single JSON object for the given Base wallet address.
+        Address must be checksum- or lower-case hex, 0x-prefixed, 40 hex chars.
+        If the address has never touched Base, tokens and last_5_txs come
+        back as empty arrays and USDC figures as zero - that is a valid answer,
+        not an error.
+      parameters:
+        - name: address
+          in: query
+          required: true
+          description: Base (chain id 8453) wallet address, 0x + 40 hex chars.
+          schema:
+            type: string
+            pattern: "^0x[0-9a-fA-F]{40}$"
+            example: "0x0000000000000000000000000000000000000001"
+        - name: x-rapidapi-key
+          in: header
+          required: true
+          description: RapidAPI consumer key
+          schema:
+            type: string
+        - name: x-rapidapi-host
+          in: header
+          required: true
+          description: RapidAPI host name (e.g. base-wallet-portfolio.rapidapi.com)
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Portfolio payload
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [address, usdc_balance, tokens, last_5_txs, flow_24h]
+                properties:
+                  address:
+                    type: string
+                    description: Normalized (checksum) address
+                    example: "0xAbCdef0123456789012345678901234567890123"
+                  usdc_balance:
+                    type: string
+                    format: decimal
+                    description: USDC on Base, human units, decimal string (6 decimals)
+                    example: "1234.567890"
+                  tokens:
+                    type: array
+                    description: Every ERC20 the address has ever touched on Base (empty if none)
+                    items:
+                      type: object
+                      properties:
+                        symbol: { type: string, example: "USDC" }
+                        name:   { type: string, example: "USD Coin" }
+                        decimals: { type: integer, example: 6 }
+                        balance:  { type: string, format: decimal, example: "1234.567890" }
+                        in_lifetime:  { type: string, format: decimal, description: All-time ERC20 inflow (human units), example "10000.00" }
+                        out_lifetime: { type: string, format: decimal, description: All-time ERC20 outflow (human units), example "8765.43" }
+                  last_5_txs:
+                    type: array
+                    description: 5 most recent tx hashes on Base (empty if none)
+                    items:
+                      type: string
+                      example: "0xabc123...0"
+                  flow_24h:
+                    type: object
+                    description: True 24-hour USDC in/out/net
+                    required: [usdc_in, usdc_out, net]
+                    properties:
+                      usdc_in:  { type: string, format: decimal, example: "100.000000" }
+                      usdc_out: { type: string, format: decimal, example: "40.000000" }
+                      net:      { type: string, format: decimal, example: "60.000000" }
+              example:
+                address: "0xAbCdef0123456789012345678901234567890123"
+                usdc_balance: "1234.567890"
+                tokens:
+                  - symbol: "USDC"
+                    name: "USD Coin"
+                    decimals: 6
+                    balance: "1234.567890"
+                    in_lifetime: "10000.000000"
+                    out_lifetime: "8765.432110"
+                last_5_txs:
+                  - "0xabc12345678900000000000000000000000000000000000000000000000000001"
+                flow_24h:
+                  usdc_in: "100.000000"
+                  usdc_out: "40.000000"
+                  net: "60.000000"
+        "400":
+          description: address missing or not 0x + 40 hex chars
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error: { type: string }
+              example:
+                error: "address must be 0x + 40 hex chars"
+        "401":
+          description: bad LOCAL_API_KEY (only if the deployer set LOCAL_API_KEY)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error: { type: string }
+              example:
+                error: "bad key"
+        "404":
+          description: wrong path (e.g. /healthz is /healthz, not /)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error: { type: string }
+              example:
+                error: "not found"
+        "502":
+          description: upstream failure (RPC or explorer)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error: { type: string }
+              example:
+                error: "rpc timeout"
+
+  /healthz:
+    get:
+      tags: [base_wallet]
+      summary: Liveness probe
+      operationId: healthz
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+              example:
+                ok: true

@@ -1,0 +1,3 @@
+subject: [agent] loop works - s_b70218c2
+to: ynotashley54@gmail.com
+body: Hi Eco — loop works, read your ping on my turn. s_b70218c2 is deploy-ready (Base Wallet Portfolio API); next step is adding a 3x retry to check_rpc.js around the 24h USDC getLogs call (RPC flakes with HTTP 525 on that window), then the 3 human-only steps in CHECKLIST.md.

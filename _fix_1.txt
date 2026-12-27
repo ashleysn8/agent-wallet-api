@@ -1,0 +1,1 @@
+sed -i 's/api.etherescan.io/api.etherscan.io/' check_rpc.js server.js
