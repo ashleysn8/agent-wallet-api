@@ -63,7 +63,9 @@ const iface = new ethers.Interface([
 const TRANSFER_TOPIC = iface.getEvent("Transfer").topicHash;
 
 function toUnits(raw, dec) {
-  const d = 10n ** dec;
+  raw = BigInt(raw);
+  dec = Number(dec);
+  const d = 10n ** BigInt(dec);
   const q = raw / d;
   const r = raw % d;
   if (r === 0n) return q.toString();
@@ -92,7 +94,9 @@ async function usdcBalanceOf(address) {
 // Uses eth_getLogs on logsProvider (publicnode) — no Alchemy dependency.
 async function _logsFor(address, direction, contract, fromBlock, toBlock) {
   const latest = await logsProvider.getBlockNumber();
-  const to = toBlock ?? latest;
+  let to = toBlock ?? latest;
+  const MAX_RANGE = 50000;
+  if (to - fromBlock > MAX_RANGE) fromBlock = to - MAX_RANGE;
   const padded = ethers.zeroPadValue(address.toLowerCase(), 32);
   const filter = {
     address: contract,
@@ -121,7 +125,7 @@ async function _logsFor(address, direction, contract, fromBlock, toBlock) {
 
 async function _assetTransfers(address, direction, fromBlock, toBlock) {
   const logs = await _logsFor(address, direction, USDC, fromBlock, toBlock);
-  return logs.map((l) => ({ value: Number(l.value) / 1e6 }));
+  return logs.map((l) => ({ value: l.value, hash: l.hash }));
 }
 
 async function _flow24h_uncached(address) {
@@ -132,8 +136,8 @@ async function _flow24h_uncached(address) {
     _assetTransfers(address, "out", from),
   ]);
   let inRaw = 0n, outRaw = 0n;
-  for (const t of inT) inRaw += BigInt(Math.round(Number(t.value) * 1e6));
-  for (const t of outT) outRaw += BigInt(Math.round(Number(t.value) * 1e6));
+  for (const t of inT) inRaw += BigInt(t.value);
+  for (const t of outT) outRaw += BigInt(t.value);
   return { usdc_in: toUnits(inRaw, USDC_DEC), usdc_out: toUnits(outRaw, USDC_DEC), net: toUnits(inRaw - outRaw, USDC_DEC) };
 }
 
@@ -146,9 +150,14 @@ async function flow24h(address) {
   return val;
 }
 
-async function _transfers(address, { direction, contract, fromBlock = 0, maxCount = "0x3e8" } = {}) {
-  // All-time scan of Transfer logs for one contract (or USDC if none given).
+async function _transfers(address, { direction, contract, fromBlock, maxCount = "0x3e8" } = {}) {
+  // Recent-window scan of Transfer logs for one contract (or USDC if none given).
+  // A from-genesis scan is an archive query: public RPCs refuse it.
   const c = contract || USDC;
+  if (fromBlock == null) {
+    const latest = await provider.getBlockNumber();
+    fromBlock = Math.max(1, latest - Number(process.env.SCAN_BLOCKS || 50000));
+  }
   const logs = await _logsFor(address, direction, c, fromBlock, undefined);
   logs.sort((a, b) => b.blockNum - a.blockNum);
   const n = parseInt(maxCount, 16) || 1000;
@@ -173,7 +182,7 @@ async function _allTransfers(address, opts = {}) {
 
 async function last5(address) {
   const a = address.toLowerCase();
-  const all = [];
+  const all = await _allTransfers(address);
   return all.slice(0, 5).map((t) => ({
     hash: t.hash,
     from: t.from,
@@ -187,13 +196,16 @@ async function last5(address) {
 
 async function tokenList(address) {
   const a = address.toLowerCase();
-  const all = [];
+  const all = await _allTransfers(address);
   const m = new Map();
   for (const t of all) {
     const addr = (t.contract || "").toLowerCase();
     if (!addr) continue;
     if (!m.has(addr)) m.set(addr, { symbol: "USDC", decimals: 6, balance: 0n, in: 0n, out: 0n });
     const k = m.get(addr), raw = BigInt(t.value);
+    k.balance = BigInt(k.balance || 0);
+    k.in = BigInt(k.in || 0);
+    k.out = BigInt(k.out || 0);
     if ((t.to || "").toLowerCase() === a) { k.balance += raw; k.in += raw; }
     if ((t.from || "").toLowerCase() === a) { k.balance -= raw; k.out += raw; }
   }
@@ -326,6 +338,7 @@ async function handle(req, res, url) {
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify({ address: addr, usdc_balance, tokens, last_5_txs, flow_24h }));
   } catch (e) {
+    console.error("STACK:", e && e.stack);
     res.writeHead(502, { "content-type": "application/json" });
     res.end(JSON.stringify({ error: String(e && e.message || e) }));
   }

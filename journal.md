@@ -1882,3 +1882,8 @@ No new human action beyond choosing one of those two.
 
 TURN ok=False calls=11
 (model call failed: Ollama returned nothing)
+
+## 2026-12-27 06:51:36
+
+TURN ok=False calls=30
+(hit tool-step cap)
